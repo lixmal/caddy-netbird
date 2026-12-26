@@ -54,6 +54,9 @@ type App struct {
 
 	pool   *caddy.UsagePool
 	logger *zap.Logger
+	// stopped is set by Stop and read by listeners on other goroutines, so it
+	// is accessed atomically. An int32, not atomic.Int32: App is copied by value.
+	stopped int32
 }
 
 // Node is the configuration for a single NetBird client identity.
@@ -166,6 +169,7 @@ func (a *App) Start() error {
 // Stop shuts down all NetBird clients in the pool.
 func (a *App) Stop() error {
 	globalApp.CompareAndSwap(a, nil)
+	atomic.StoreInt32(&a.stopped, 1)
 
 	var errs []error
 	a.pool.Range(func(_ any, val any) bool {
@@ -175,6 +179,11 @@ func (a *App) Stop() error {
 		return true
 	})
 	return errors.Join(errs...)
+}
+
+// Stopped reports whether Stop was called, i.e. the config that owns this app is unloading.
+func (a *App) Stopped() bool {
+	return atomic.LoadInt32(&a.stopped) == 1
 }
 
 // GetClient returns a ref-counted ManagedClient for the named node.

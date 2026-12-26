@@ -17,5 +17,6 @@ cmd/caddy/caddy
 
 # Integration test artifacts
 integration/caddy
+integration/h3get
 integration/results/
 integration/terraform/.terraform/

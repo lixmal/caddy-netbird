@@ -21,7 +21,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Build caddy binary
-        run: CGO_ENABLED=0 go build -o ./integration/caddy ./cmd/caddy
+        run: |
+          CGO_ENABLED=0 go build -o ./integration/caddy ./cmd/caddy
+          CGO_ENABLED=0 go build -o ./integration/h3get ./integration/cmd/h3get
 
       - uses: actions/setup-python@v5
         with:
@@ -88,7 +90,9 @@ jobs:
 
       - name: Install tools in routing peer
         working-directory: integration
-        run: docker exec integration-routing-peer-1 apk add --no-cache curl bind-tools
+        run: |
+          docker exec integration-routing-peer-1 apk add --no-cache curl bind-tools
+          docker cp h3get integration-routing-peer-1:/usr/local/bin/h3get
 
       - name: Start Caddy
         working-directory: integration

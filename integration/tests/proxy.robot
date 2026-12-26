@@ -20,6 +20,7 @@ ${STATUS_URL}        http://localhost:2019/netbird/status
 ${PING_URL}          http://localhost:2019/netbird/ping
 ${LOG_LEVEL_URL}     http://localhost:2019/netbird/log-level
 ${ROUTING_PEER}      integration-routing-peer-1
+${EGRESS_HTTPS}      egress-https.test
 
 *** Test Cases ***
 Admin Status Shows All Nodes
@@ -144,6 +145,13 @@ Egress L4 UDP Proxy DNS
     [Documentation]    Routing peer queries DNS through caddy's NB UDP listener to CoreDNS
     Wait Until Keyword Succeeds    60 sec    5 sec    Verify Egress UDP Proxy
 
+HTTPS On NetBird Bind Survives Reload
+    [Documentation]    HTTPS site bound to the egress node serves HTTP/1.1 and HTTP/3,
+    ...    also after a config reload. Runs last: the reload re-registers every node.
+    Wait Until Keyword Succeeds    60 sec    5 sec    Verify Egress HTTPS
+    Force Config Reload
+    Wait Until Keyword Succeeds    90 sec    5 sec    Verify Egress HTTPS
+
 *** Keywords ***
 Wait For NetBird Connection
     [Documentation]    Wait until all NetBird nodes are connected to management and have peers
@@ -218,3 +226,20 @@ Verify Egress UDP Proxy
     ...    dig    @${egress_ip}    -p    9053    app.test.local    A    +short
     Should Be Equal As Integers    ${result.rc}    0    egress UDP DNS query failed: ${result.stderr}
     Should Contain    ${result.stdout}    10.0.0.1
+
+Verify Egress HTTPS
+    ${egress_ip}=    Get Egress Node IP
+    ${result}=    Run Process    docker    exec    ${ROUTING_PEER}
+    ...    curl    -sk    --connect-timeout    5    --resolve    ${EGRESS_HTTPS}:443:${egress_ip}    https://${EGRESS_HTTPS}/
+    Should Be Equal As Integers    ${result.rc}    0    egress HTTPS failed: ${result.stderr}
+    Should Contain    ${result.stdout}    egress-https HTTP/
+    ${result}=    Run Process    docker    exec    ${ROUTING_PEER}
+    ...    h3get    https://${EGRESS_HTTPS}/    ${egress_ip}:443
+    Should Be Equal As Integers    ${result.rc}    0    egress HTTP/3 failed: ${result.stderr}
+    Should Contain    ${result.stdout}    egress-https HTTP/3.0
+
+Force Config Reload
+    [Documentation]    Reload Caddy without changing the config: must-revalidate forces it.
+    ...    Patches a field instead of posting the whole config, which holds the setup key.
+    ${headers}=    Create Dictionary    Content-Type=application/json    Cache-Control=must-revalidate
+    PATCH    url=${CADDY_ADMIN}/config/apps/netbird/log_level    data="info"    headers=${headers}    expected_status=200

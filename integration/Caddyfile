@@ -1,5 +1,7 @@
 {
 	admin :2019
+	# tls internal below: don't add Caddy's root CA to the host's trust store
+	skip_install_trust
 	netbird {
 		management_url http://nb-server:8080
 		setup_key {$NB_SETUP_KEY}
@@ -71,4 +73,11 @@
 	reverse_proxy 172.28.0.10:8080 {
 		transport netbird dns
 	}
+}
+
+# HTTPS bound to the egress node: HTTP/1.1 and HTTP/2 over TCP, HTTP/3 over UDP
+https://egress-https.test {
+	bind netbird/egress
+	tls internal
+	respond "egress-https {http.request.proto}"
 }
