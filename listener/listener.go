@@ -200,18 +200,18 @@ func (mc *managedPacketConn) Close() error {
 // new one, but each config runs its own NetBird client and stops it on
 // unload. When I/O fails after the config that opened the socket stopped,
 // the socket moves itself to the same node's client in the current config,
-// so HTTP/3 keeps working after a reload. Deadlines apply to the current
-// socket only and are not carried over a move; quic-go only sets them when
-// closing.
+// so HTTP/3 keeps working after a reload. Deadlines are carried over a move.
 type quicPacketConn struct {
 	node string
 	port string
 
-	mu       sync.RWMutex
-	pc       net.PacketConn
-	app      *app.App
-	closed   bool
-	closeErr error
+	mu            sync.RWMutex
+	pc            net.PacketConn
+	app           *app.App
+	readDeadline  time.Time
+	writeDeadline time.Time
+	closed        bool
+	closeErr      error
 }
 
 func (qc *quicPacketConn) conn() net.PacketConn {
@@ -291,6 +291,11 @@ func (qc *quicPacketConn) rebind(old net.PacketConn, err error) error {
 		qc.mu.Unlock()
 		return errors.Join(err, openErr)
 	}
+	dlErr := errors.Join(pc.SetReadDeadline(qc.readDeadline), pc.SetWriteDeadline(qc.writeDeadline))
+	if dlErr != nil {
+		qc.mu.Unlock()
+		return errors.Join(err, dlErr, pc.Close(), newApp.ReleaseClient(qc.node))
+	}
 	oldApp := qc.app
 	qc.pc, qc.app = pc, newApp
 	qc.mu.Unlock()
@@ -326,19 +331,28 @@ func (qc *quicPacketConn) LocalAddr() net.Addr {
 	return qc.conn().LocalAddr()
 }
 
-// SetDeadline sets the current socket's read and write deadlines.
+// SetDeadline sets the read and write deadlines, kept across moves.
 func (qc *quicPacketConn) SetDeadline(t time.Time) error {
-	return qc.conn().SetDeadline(t)
+	qc.mu.Lock()
+	defer qc.mu.Unlock()
+	qc.readDeadline, qc.writeDeadline = t, t
+	return qc.pc.SetDeadline(t)
 }
 
-// SetReadDeadline sets the current socket's read deadline.
+// SetReadDeadline sets the read deadline, kept across moves.
 func (qc *quicPacketConn) SetReadDeadline(t time.Time) error {
-	return qc.conn().SetReadDeadline(t)
+	qc.mu.Lock()
+	defer qc.mu.Unlock()
+	qc.readDeadline = t
+	return qc.pc.SetReadDeadline(t)
 }
 
-// SetWriteDeadline sets the current socket's write deadline.
+// SetWriteDeadline sets the write deadline, kept across moves.
 func (qc *quicPacketConn) SetWriteDeadline(t time.Time) error {
-	return qc.conn().SetWriteDeadline(t)
+	qc.mu.Lock()
+	defer qc.mu.Unlock()
+	qc.writeDeadline = t
+	return qc.pc.SetWriteDeadline(t)
 }
 
 // interface guards
