@@ -45,15 +45,14 @@ func init() {
 	caddyhttp.RegisterNetworkHTTP3("netbird", "netbird-h3")
 }
 
-// getClientAndPort validates the listener arguments, acquires a managed client,
-// and starts it. On success the caller owns a ref that must be released via
-// ReleaseClient.
-func getClientAndPort(ctx context.Context, host, portRange string, portOffset uint) (*app.App, *app.ManagedClient, uint16, error) {
+// getClientAndPort validates the listener arguments, acquires a managed client
+// from a, and starts it. On success the caller owns a ref that must be released
+// via ReleaseClient.
+func getClientAndPort(ctx context.Context, a *app.App, host, portRange string, portOffset uint) (*app.App, *app.ManagedClient, uint16, error) {
 	if portOffset > 0 {
 		return nil, nil, 0, errors.New("netbird listener does not support port ranges")
 	}
 
-	a := app.GlobalApp()
 	if a == nil {
 		return nil, nil, 0, errors.New("netbird app not provisioned")
 	}
@@ -80,7 +79,7 @@ func getClientAndPort(ctx context.Context, host, portRange string, portOffset ui
 
 // listenNetbirdTCP creates a TCP listener on the NetBird virtual interface.
 func listenNetbirdTCP(ctx context.Context, _, host, portRange string, portOffset uint, _ net.ListenConfig) (any, error) {
-	a, mc, port, err := getClientAndPort(ctx, host, portRange, portOffset)
+	a, mc, port, err := getClientAndPort(ctx, app.GlobalApp(), host, portRange, portOffset)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +102,7 @@ func listenNetbirdTCP(ctx context.Context, _, host, portRange string, portOffset
 
 // listenNetbirdUDP creates a UDP packet listener on the NetBird virtual interface.
 func listenNetbirdUDP(ctx context.Context, _, host, portRange string, portOffset uint, _ net.ListenConfig) (any, error) {
-	a, pc, err := openUDP(ctx, host, portRange, portOffset)
+	a, pc, err := openUDP(ctx, app.GlobalApp(), host, portRange, portOffset)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +116,7 @@ func listenNetbirdUDP(ctx context.Context, _, host, portRange string, portOffset
 
 // listenNetbirdH3 creates the UDP socket for HTTP/3 on the NetBird virtual interface.
 func listenNetbirdH3(ctx context.Context, _, host, portRange string, portOffset uint, _ net.ListenConfig) (any, error) {
-	a, pc, err := openUDP(ctx, host, portRange, portOffset)
+	a, pc, err := openUDP(ctx, app.GlobalApp(), host, portRange, portOffset)
 	if err != nil {
 		return nil, err
 	}
@@ -130,11 +129,11 @@ func listenNetbirdH3(ctx context.Context, _, host, portRange string, portOffset 
 	}, nil
 }
 
-// openUDP acquires the node's client in the current config and listens on
-// the port. On success the caller owns a ref that must be released via
-// ReleaseClient on the returned app.
-func openUDP(ctx context.Context, host, portRange string, portOffset uint) (*app.App, net.PacketConn, error) {
-	a, mc, port, err := getClientAndPort(ctx, host, portRange, portOffset)
+// openUDP acquires the node's client from a and listens on the port. On
+// success the caller owns a ref that must be released via ReleaseClient on
+// the returned app.
+func openUDP(ctx context.Context, a *app.App, host, portRange string, portOffset uint) (*app.App, net.PacketConn, error) {
+	a, mc, port, err := getClientAndPort(ctx, a, host, portRange, portOffset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,6 +204,10 @@ type quicPacketConn struct {
 	node string
 	port string
 
+	// moveMu lets one rebind at a time move the socket, so the port is bound
+	// once. It is taken before mu.
+	moveMu sync.Mutex
+
 	mu            sync.RWMutex
 	pc            net.PacketConn
 	app           *app.App
@@ -259,6 +262,9 @@ func (qc *quicPacketConn) rebind(old net.PacketConn, err error) error {
 		return err
 	}
 
+	qc.moveMu.Lock()
+	defer qc.moveMu.Unlock()
+
 	qc.mu.Lock()
 	if qc.closed {
 		qc.mu.Unlock()
@@ -286,18 +292,28 @@ func (qc *quicPacketConn) rebind(old net.PacketConn, err error) error {
 		qc.mu.Unlock()
 		return err
 	}
-	newApp, pc, openErr := openUDP(context.Background(), qc.node, qc.port, 0)
+	// Open without holding mu, so Close and the deadline setters don't wait
+	// on the NetBird client. qc.pc can't change meanwhile: moveMu is held.
+	qc.mu.Unlock()
+
+	// Bind through a, the app checked above, not whatever GlobalApp is now.
+	_, pc, openErr := openUDP(context.Background(), a, qc.node, qc.port, 0)
 	if openErr != nil {
-		qc.mu.Unlock()
 		return errors.Join(err, openErr)
+	}
+
+	qc.mu.Lock()
+	if qc.closed {
+		qc.mu.Unlock()
+		return errors.Join(err, pc.Close(), a.ReleaseClient(qc.node))
 	}
 	dlErr := errors.Join(pc.SetReadDeadline(qc.readDeadline), pc.SetWriteDeadline(qc.writeDeadline))
 	if dlErr != nil {
 		qc.mu.Unlock()
-		return errors.Join(err, dlErr, pc.Close(), newApp.ReleaseClient(qc.node))
+		return errors.Join(err, dlErr, pc.Close(), a.ReleaseClient(qc.node))
 	}
 	oldApp := qc.app
-	qc.pc, qc.app = pc, newApp
+	qc.pc, qc.app = pc, a
 	qc.mu.Unlock()
 
 	// In the background: releasing the ref waits until the old config has
