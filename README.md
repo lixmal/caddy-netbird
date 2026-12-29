@@ -147,6 +147,16 @@ Peers connect to `<caddy-internal-ip>:8080`; Caddy proxies to `backend.netbird.c
 
 For serving HTTPS on internal-only sites, the default ACME challenges cannot reach a NetBird-only listener. See [examples/internal-tls.caddyfile](examples/internal-tls.caddyfile) for certificate provisioning options: ACME DNS-01 (requires a DNS provider module in the build), Caddy's internal CA, or an existing internal PKI.
 
+HTTPS sites bound to a NetBird node also serve HTTP/3, over UDP on the same port. NetBird policies must allow UDP to that port as well. Otherwise HTTP/3 fails, and clients may fall back to TCP. To turn HTTP/3 off for a site:
+
+```caddyfile
+bind netbird/<node> {
+	protocols h1 h2
+}
+```
+
+HTTP/3 survives config reloads only while the new config also uses the node another way: a site over TCP, the HTTP→HTTPS redirect, a `reverse_proxy` transport or a `layer4` route. A site set to `protocols h3` alone, with redirects disabled, loses HTTP/3 after the first reload until Caddy restarts.
+
 ### Layer 4 (TCP/UDP)
 
 Requires [caddy-l4](https://github.com/mholt/caddy-l4). The `layer4` block goes inside the global options.
